@@ -7,7 +7,7 @@ from dotenv import load_dotenv
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
-
+from app.api.auth import router as auth_router
 from app.api.scan import router as scan_router
 from app.database import close_database, connect_database, database_is_connected
 
@@ -47,7 +47,7 @@ app.add_middleware(
 )
 
 app.include_router(scan_router, prefix="/api/v1/scan", tags=["scan"])
-
+app.include_router(auth_router, prefix="/api/v1/auth", tags=["authentication"])
 
 @app.get("/")
 def root():
