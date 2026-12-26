@@ -1,6 +1,9 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState, useSyncExternalStore } from "react";
+import Link from "next/link";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useAuth } from "../context/AuthContext";
+import type { User } from "../lib/auth";
 import CameraScanner, { type CapturedScanPayload } from "../components/Scanner/CameraScanner";
 import {
   analyzeScanImage,
@@ -304,15 +307,80 @@ function fallbackChatReply(question: string): string {
   return "For a simple routine, focus on gentle cleansing, moisturizer and daily broad-spectrum sunscreen. Introduce one new product at a time and patch test. If you have persistent irritation or a medical concern, consult a dermatologist.";
 }
 
+// Wait for AuthContext to restore the session before reading dashboard data.
 export default function Home() {
+  const { user, isAuthenticated, isLoading, logout } = useAuth();
+
+  if (isLoading) {
+    return (
+      <main
+        style={{
+          minHeight: "100vh",
+          display: "grid",
+          placeItems: "center",
+          padding: "24px",
+          background: "var(--background)",
+        }}
+        aria-busy="true"
+      >
+        <div className="profile-card" style={{ maxWidth: "420px", margin: 0 }} role="status">
+          <div className="brand-mark">lq</div>
+          <div>
+            <h2>Welcome to Lumi Q</h2>
+            <p>Getting your skincare space ready…</p>
+          </div>
+        </div>
+      </main>
+    );
+  }
+
+  const account = isAuthenticated ? user : null;
+
+  // A different key gives each session its own dashboard state.
+  return (
+    <Dashboard
+      key={account ? `user:${account.id}` : "guest"}
+      user={account}
+      logout={logout}
+    />
+  );
+}
+
+function Dashboard({ user, logout }: { user: User | null; logout: () => void }) {
+  const displayName = user?.name.trim() || "Guest explorer";
+  const firstName = displayName.split(/\s+/)[0];
+  const avatarLetter = user ? Array.from(displayName)[0].toLocaleUpperCase() : "G";
+
+  // Keep original guest keys. Signed-in users get a separate browser namespace.
+  const storageKey = (key: string) =>
+    user ? `${key}:user:${encodeURIComponent(user.id)}` : key;
+
   const [tab, setTab] = useState("Overview");
-  const [routine, setRoutine] = useLocalStorageState<RoutineItem[]>("lumi-routine", initialRoutine);
-  const [scan, setScan] = useLocalStorageState<SavedScan | null>("lumi-scan", null);
+  const [routine, setRoutine] = useLocalStorageState<RoutineItem[]>(
+    storageKey("lumi-routine"),
+    initialRoutine
+  );
+  const [scan, setScan] = useLocalStorageState<SavedScan | null>(
+    storageKey("lumi-scan"),
+    null
+  );
   const [scanHistory, setScanHistory] = useLocalStorageState<SavedScan[]>(
-    "lumi-scan-history",
+    storageKey("lumi-scan-history"),
     EMPTY_HISTORY
   );
-  const [saved, setSaved] = useLocalStorageState<number[]>("lumi-saved", EMPTY_SAVED);
+  const [saved, setSaved] = useLocalStorageState<number[]>(
+    storageKey("lumi-saved"),
+    EMPTY_SAVED
+  );
+
+  // Prevent an unfinished scan from saving after this dashboard has unmounted.
+  const mounted = useRef(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
   const [catalog, setCatalog] = useState<Product[]>(defaultProducts);
   const [busy, setBusy] = useState(false);
@@ -406,15 +474,18 @@ export default function Home() {
         faceBox: payload.faceBox,
         regionBoxes: payload.regionBoxes,
       });
+      if (!mounted.current) return;
       const item = toSavedScan(data);
       const nextHistory = [item, ...scanHistory.filter((s) => s.id !== item.id)].slice(0, 10);
       setScan(item);
       setScanHistory(nextHistory);
       setTab("Results");
     } catch (e: unknown) {
-      setScanError(e instanceof Error ? e.message : "Unable to analyze this image.");
+      if (mounted.current) {
+        setScanError(e instanceof Error ? e.message : "Unable to analyze this image.");
+      }
     } finally {
-      setBusy(false);
+      if (mounted.current) setBusy(false);
     }
   }
 
@@ -490,24 +561,47 @@ export default function Home() {
               View my routine ↗
             </button>
           </div>
-          <div className="user-mini">
-            <div className="avatar">S</div>
-            <div>
-              <b>Guest explorer</b>
-              <small>Personal skincare space</small>
+          <button
+            type="button"
+            className="user-mini"
+            onClick={() => {
+              setNotice("");
+              setTab("Profile");
+            }}
+            aria-label="Open your profile"
+            style={{ width: "100%", textAlign: "left", color: "var(--foreground)" }}
+          >
+            <div className="avatar">{avatarLetter}</div>
+            <div style={{ minWidth: 0, overflow: "hidden", flex: 1 }}>
+              <b style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                {displayName}
+              </b>
+              <small style={{ overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+                {user ? user.email : "Personal skincare space"}
+              </small>
             </div>
-            <span>•••</span>
-          </div>
+            <span aria-hidden="true">›</span>
+          </button>
         </div>
       </aside>
 
       <section className="main-area">
-        <header className="topbar">
+        <header className="topbar" style={{ flexWrap: "wrap", gap: "8px" }}>
           <div className="crumb">
             Workspace <span>/</span> <b>{tab}</b>
           </div>
-          <div className="top-actions">
-            <span className="status-dot">● Demo workspace</span>
+          <div className="top-actions" style={{ flexWrap: "wrap" }}>
+            <span className="status-dot">{user ? "● Signed in" : "● Guest workspace"}</span>
+            {!user && (
+              <>
+                <Link href="/login" className="secondary-button" style={{ padding: "7px 12px" }}>
+                  Log in
+                </Link>
+                <Link href="/register" className="primary-button" style={{ padding: "7px 12px" }}>
+                  Register
+                </Link>
+              </>
+            )}
             <button
               type="button"
               className="icon-button"
@@ -520,7 +614,18 @@ export default function Home() {
             >
               ?
             </button>
-            <div className="avatar small">S</div>
+            <button
+              type="button"
+              className="avatar small"
+              style={{ border: 0 }}
+              aria-label="Open your profile"
+              onClick={() => {
+                setNotice("");
+                setTab("Profile");
+              }}
+            >
+              {avatarLetter}
+            </button>
           </div>
         </header>
 
@@ -532,6 +637,11 @@ export default function Home() {
               <div className="welcome-row">
                 <div>
                   <div className="eyebrow green">YOUR PERSONAL SKINCARE SPACE</div>
+                  {user && (
+                    <p style={{ color: "var(--primary-dark)", fontWeight: 700, overflowWrap: "anywhere" }}>
+                      Welcome back, {firstName}!
+                    </p>
+                  )}
                   <h1>
                     A little care goes
                     <br />a <em>long way.</em>
@@ -1107,7 +1217,7 @@ export default function Home() {
                 <div className="messages">
                   {chat.map((m, i) => (
                     <div className={`message ${m.who === "You" ? "mine" : ""}`} key={i}>
-                      <span>{m.who === "You" ? "S" : "✳"}</span>
+                      <span>{m.who === "You" ? avatarLetter : "✳"}</span>
                       <p>{m.text}</p>
                     </div>
                   ))}
@@ -1145,16 +1255,17 @@ export default function Home() {
                   A routine that feels <em>like you.</em>
                 </h1>
                 <p className="subhead">
-                  This prototype keeps routine ticks, scan history and saved sample products in this
-                  browser.
+                  {user
+                    ? "Your account is connected. Your routine, scan history and saved sample products are stored locally in this browser for now."
+                    : "You are exploring as a guest. Your routine, scan history and saved sample products stay in this browser."}
                 </p>
               </div>
               <div className="profile-card">
-                <div className="profile-avatar">S</div>
-                <div>
-                  <h2>Guest explorer</h2>
-                  <p>Welcome to your Lumi Q demo profile.</p>
-                  <span className="soft-pill">Local demo profile</span>
+                <div className="profile-avatar" style={{ flexShrink: 0 }}>{avatarLetter}</div>
+                <div style={{ minWidth: 0, overflowWrap: "anywhere" }}>
+                  <h2>{displayName}</h2>
+                  <p>{user ? user.email : "Create an account to personalize your Lumi Q space."}</p>
+                  <span className="soft-pill">{user ? "Registered account" : "Guest profile"}</span>
                 </div>
               </div>
               <div className="profile-details">
@@ -1174,6 +1285,16 @@ export default function Home() {
                 </div>
               </div>
               <div className="inline-actions">
+                {!user ? (
+                  <>
+                    <Link href="/login" className="primary-button">Log in</Link>
+                    <Link href="/register" className="secondary-button">Create account</Link>
+                  </>
+                ) : (
+                  <button type="button" className="secondary-button" onClick={logout}>
+                    Log out
+                  </button>
+                )}
                 <button
                   type="button"
                   className="primary-button"
@@ -1185,14 +1306,14 @@ export default function Home() {
                   type="button"
                   className="secondary-button"
                   onClick={() => {
-                    clearStorageKey("lumi-routine");
-                    clearStorageKey("lumi-scan");
-                    clearStorageKey("lumi-scan-history");
-                    clearStorageKey("lumi-saved");
-                    setNotice("Local demo data cleared.");
+                    clearStorageKey(storageKey("lumi-routine"));
+                    clearStorageKey(storageKey("lumi-scan"));
+                    clearStorageKey(storageKey("lumi-scan-history"));
+                    clearStorageKey(storageKey("lumi-saved"));
+                    setNotice("Local data for this workspace cleared.");
                   }}
                 >
-                  Reset demo data
+                  Reset local data
                 </button>
               </div>
             </>
